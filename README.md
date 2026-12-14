@@ -2,7 +2,9 @@
 
 SDK Laravel officiel de [GESFLOW SENDER](https://sender.gesflow.com) : envoyez des SMS et des messages WhatsApp, des codes de vérification (OTP), recevez les statuts de remise et les réponses de vos clients, depuis votre application Laravel.
 
-- Envoi unitaire et en masse, SMS et WhatsApp (images, documents, vidéos, notes vocales, positions, fiches contact)
+- Envoi unitaire et en masse, SMS et WhatsApp (images, documents, vidéos, notes vocales, positions, fiches contact), depuis le numéro WhatsApp de votre choix
+- Bot WhatsApp : réglages, tests, conversations, et actions du bot traitées par votre application
+- Sous-comptes : soldes et transferts de crédit
 - Canal de notification Laravel `gesflow-sender`
 - Codes OTP générés et vérifiés par la plateforme
 - Webhooks signés transformés en événements Laravel
@@ -53,10 +55,12 @@ $message->status;  // MessageStatus::Sent, ::Processing, ::Scheduled ou ::Failed
 $message->price;   // 25.0 (FCFA)
 ```
 
-Les numéros s'écrivent avec l'indicatif du pays ; espaces et `+` sont acceptés (`+242 06 612 34 56`). Si votre base contient des numéros au format local (`06 612 34 56`), définissez l'indicatif à leur ajouter :
+Les SMS partent uniquement vers les mobiles congolais (04, 05 et 06) : un autre numéro est refusé (`ValidationException`). WhatsApp accepte tous les pays.
+
+Les numéros s'écrivent avec l'indicatif du pays ; espaces et `+` sont acceptés (`+242 06 612 34 56`). Un numéro congolais au format local (`06 612 34 56`) reçoit l'indicatif 242, comme sur la plateforme. Pour ajouter un autre indicatif aux numéros écrits sans lui, définissez-le :
 
 ```dotenv
-GESFLOW_SENDER_DEFAULT_COUNTRY_CODE=242
+GESFLOW_SENDER_DEFAULT_COUNTRY_CODE=225
 ```
 
 Les numéros d'un autre pays doivent alors commencer par `+` ou `00`. Pour un plan de numérotation où le 0 initial disparaît à l'international, fournissez votre propre règle : `PhoneNumber::normalizeUsing(fn (string $numero) => ...)` (dans un service provider).
@@ -108,6 +112,21 @@ GesflowSender::whatsapp('242066123456')->contact('Service client', '+242 06 600 
 
 Les médias doivent être accessibles publiquement par leur URL. `GesflowSender::hasWhatsapp('242066123456')` indique si un numéro utilise WhatsApp.
 
+**Plusieurs numéros WhatsApp.** Les messages partent du numéro par défaut du compte. Si vous en avez connecté plusieurs (page WhatsApp du tableau de bord), choisissez celui qui envoie avec `fromNumber()` :
+
+```php
+foreach (GesflowSender::whatsappNumbers() as $numero) {
+    $numero->phone;       // 242055000000, à passer à fromNumber()
+    $numero->name;        // « Service client »
+    $numero->isDefault;   // numéro utilisé sans fromNumber()
+    $numero->canSend();   // connecté et payé
+}
+
+GesflowSender::whatsapp('242066123456', 'Votre rendez-vous est confirmé.')->fromNumber('242055000000')->send();
+```
+
+`fromNumber()` existe aussi pour les envois en masse et les notifications (`GesflowMessage::whatsapp('...')->fromNumber(...)`). Un numéro inconnu du compte est refusé (`ValidationException`), un numéro suspendu (mois impayé) ou déconnecté aussi (`RequestRejectedException`).
+
 ## Envoi en masse
 
 Un seul appel pour jusqu'à 10 000 destinataires en SMS (500 sur WhatsApp). Les destinataires viennent de numéros, de groupes de contacts ou de tags, sans doublon :
@@ -136,6 +155,8 @@ Les destinataires peuvent aussi venir d'un fichier CSV ou XLSX (10 Mo au plus) :
 ```php
 GesflowSender::bulkSms('Promo !')->toNumbersFromFile(storage_path('app/clients.csv'))->send();
 ```
+
+En SMS, les numéros non congolais sont écartés : `$batch->skippedRows` compte les lignes du fichier ignorées (en-tête comprise), `$batch->skippedContacts` les contacts des groupes et tags ignorés. Un numéro non congolais passé à `to()` fait refuser tout l'envoi.
 
 ## Plusieurs comptes
 
@@ -273,6 +294,81 @@ Changez l'adresse avec `GESFLOW_SENDER_WEBHOOK_PATH`, ou désactivez la route en
 
 Les webhooks ne sont envoyés qu'à des adresses publiques : une `callbackUrl()` en `localhost` est refusée. En développement local, exposez votre application avec un tunnel (Expose, ngrok…).
 
+## Bot WhatsApp
+
+Chaque numéro WhatsApp du compte a son propre bot, qui répond à vos clients. L'abonnement se souscrit depuis le tableau de bord ; le reste se pilote aussi depuis votre code :
+
+```php
+$bot = GesflowSender::whatsappBot();                // bot du numéro par défaut
+$bot = GesflowSender::whatsappBot('242055000000');  // bot d'un autre numéro
+
+$bot->get();          // réglages, abonnement, activité : ->name, ->isActive, ->stats()…
+$bot->update([        // seuls les champs donnés changent ; « name » crée le bot
+    'knowledge' => 'Livraison à Brazzaville : 1 000 FCFA. Ouvert du lundi au samedi.',
+    'schedule_mode' => 'outside_hours',
+    'business_hours' => ['1' => ['open' => '08:00', 'close' => '18:00'], '7' => null],
+]);
+$bot->enable();       // abonnement en cours requis
+$bot->disable();
+
+$bot->test('Vous livrez à Pointe-Noire ?')->reply;  // ce que le bot répondrait, sans rien envoyer
+```
+
+Votre équipe peut reprendre la main sur une conversation, ou retirer un contact du bot :
+
+```php
+$bot->pause('242066123456', hours: 48);   // le bot se tait 48 h avec ce contact
+$bot->resume('242066123456');             // il répond de nouveau, tout de suite si le client attend
+$bot->exclude('242066123456');            // il ne répond plus jamais à ce contact
+$bot->include('242066123456');
+
+$bot->conversations(paused: true);        // contacts où le bot est en pause (transfert, réponse de l'équipe…)
+```
+
+Les modifications sont refusées aux clés sandbox. Documents, photos, produits et serveurs MCP se gèrent depuis la page du bot et se lisent avec `$bot->get()->get('products')`.
+
+### Actions du bot
+
+Une action permet au bot d'interroger votre application pendant une conversation : suivi de commande, disponibilités, prise de rendez-vous… Déclarez sur la page du bot (onglet **Actions**) son nom, ses paramètres et l'URL `https://votre-site.cg/gesflow-sender/webhook`, puis ce que répond votre application, dans un service provider :
+
+```php
+use Gesflow\Sender\Data\BotActionCall;
+use Gesflow\Sender\Facades\GesflowSender;
+
+GesflowSender::botAction('suivi_commande', function (BotActionCall $call) {
+    $commande = Commande::firstWhere('numero', $call->argument('numero_commande'));
+
+    return $commande
+        ? ['statut' => $commande->statut, 'livraison_prevue' => $commande->livraison_prevue]
+        : ['erreur' => 'Aucune commande avec ce numéro.'];
+});
+
+GesflowSender::botAction('reserver_table', ReserverTable::class);  // classe invocable, résolue par le conteneur
+```
+
+Le bot lit la réponse pour répondre au client : un tableau ou un objet devient du JSON, un texte est transmis tel quel, `null` donne une réponse vide. Une réponse HTTP (`response()->json(...)`) est renvoyée telle quelle.
+
+`$call` donne aussi le client (`$call->phone`, `$call->contactName`) et `$call->isSimulation()` : vrai quand l'appel vient d'un test (simulateur du bot, bouton « Tester l'action ») ; répondez alors normalement, sans rien créer de réel.
+
+La route vérifie la signature de chaque appel : inutile d'ajouter des en-têtes d'authentification à l'action. Une action non déclarée reçoit une erreur 404. La plateforme attend la réponse 10 secondes au plus.
+
+## Sous-comptes
+
+Avec une clé du compte principal, suivez vos sous-comptes (revendeurs, agences, boutiques) et leur crédit :
+
+```php
+GesflowSender::subAccounts()->list();      // sous-comptes ouverts, par nom
+$sousCompte = GesflowSender::subAccounts()->find(58);
+$sousCompte->balance;                      // 14250.0
+$sousCompte->smsPrice;                     // prix payé, marge de revente comprise
+
+GesflowSender::subAccounts()->transfer(58, 5000, note: 'Facture 2026-014');  // donner du crédit
+GesflowSender::subAccounts()->takeBack(58, 2000);                            // en reprendre
+GesflowSender::subAccounts()->takeBack(58);                                  // reprendre tout son solde
+```
+
+Un transfert ne paie ni ne facture rien : le crédit change de compte et apparaît dans l'historique des deux (`TransactionType::CreditTransfer`, `CreditTransferReturn`). Un solde insuffisant ou un sous-compte fermé lèvent une `ValidationException`.
+
 ## Autres opérations
 
 ```php
@@ -310,7 +406,7 @@ GesflowSender::contacts()->cursor(tag: 'vip')->each(function (Contact $contact) 
 GesflowSender::transactionsCursor(TransactionType::MessageRefund)->sum(fn (CreditTransaction $t) => $t->amount);
 ```
 
-`cursor()` existe pour les messages, campagnes, contacts, groupes, modèles, messages reçus et recharges.
+`cursor()` existe pour les messages, campagnes, contacts, groupes, modèles, messages reçus, recharges et sous-comptes ; `whatsappBot()->conversationsCursor()` parcourt les conversations du bot.
 
 Les statuts ont leurs enums : `$payment->paymentStatus()` (`PaymentStatus`), `$payment->isPending()`, `$transaction->transactionType()` (`TransactionType`), `MobileMoneyOperator::Mtn` pour `initiate()`. Chaque objet retourné expose aussi la réponse brute de l'API : `$message->get('interactive_payload')`, `$message->toArray()`.
 
@@ -364,7 +460,9 @@ it('prévient le client quand sa commande part', function () {
 
 Assertions disponibles : `assertSent()`, `assertNotSent()`, `assertSentTo()`, `assertNotSentTo()`, `assertSentCount()`, `assertNothingSent()`, `assertBulkSent()`, `assertOtpSent()`. Les callbacks reçoivent le `Message` et le corps de la requête. `$fake->sent()` et `$fake->requests()` donnent accès à tout ce qui a été envoyé.
 
-Comme avec une clé sandbox, les messages passent à `sent` (`scheduled` s'ils sont programmés) et le numéro `242000000000` échoue. Le code OTP est toujours `123456` (ou ses premiers chiffres selon `codeLength`). Contacts, groupes, modèles, paiements et numéros d'un fichier CSV sont conservés en mémoire le temps du test.
+Comme avec une clé sandbox, les messages passent à `sent` (`scheduled` s'ils sont programmés), le numéro `242000000000` échoue et les SMS vers un numéro non congolais sont refusés. Le code OTP est toujours `123456` (ou ses premiers chiffres selon `codeLength`). Contacts, groupes, modèles, paiements, numéros d'un fichier CSV, bots et conversations sont conservés en mémoire le temps du test.
+
+Le compte simulé a un numéro WhatsApp, `242066000000` ; ajoutez-en avec `$fake->addWhatsappNumber('242055000000', 'Boutique')`, et des sous-comptes avec `$fake->addSubAccount('Boutique Mbemba', balance: 5000, markupPercent: 20)`. Le bot simulé a un abonnement d'essai et répond un texte fixe à `test()`.
 
 Le faux client simule aussi les erreurs, le solde et les webhooks :
 
@@ -383,7 +481,7 @@ $fake->receive('242066123456', 'STOP');                                 // décl
 
 `Http::fake()` reste utilisable avec le vrai client, pour tester une réponse précise de l'API.
 
-Pour tester vos listeners de webhooks, signez la requête avec `WebhookSignature::headers()` :
+Pour tester vos listeners de webhooks et vos actions du bot, signez la requête avec `WebhookSignature::headers()` :
 
 ```php
 use Gesflow\Sender\Webhooks\WebhookSignature;
@@ -393,6 +491,18 @@ $payload = ['id' => 1042, 'channel' => 'sms', 'phone' => '242066123456', 'status
 $this->postJson('/gesflow-sender/webhook', $payload, WebhookSignature::headers(
     json_encode($payload), 'message.status', config('gesflow-sender.webhooks.secret'),
 ))->assertOk();
+
+$appel = [
+    'event' => 'bot.action',
+    'action' => 'suivi_commande',
+    'arguments' => ['numero_commande' => 'A-1042'],
+    'contact' => ['phone' => '242066123456', 'name' => 'Awa'],
+    'simulation' => true,
+];
+
+$this->postJson('/gesflow-sender/webhook', $appel, WebhookSignature::headers(
+    json_encode($appel), 'bot.action', config('gesflow-sender.webhooks.secret'),
+))->assertJson(['statut' => 'En route']);
 ```
 
 ## Configuration
@@ -401,7 +511,7 @@ $this->postJson('/gesflow-sender/webhook', $payload, WebhookSignature::headers(
 |---|---|---|
 | `GESFLOW_SENDER_API_KEY` | — | Clé API (production ou sandbox) |
 | `GESFLOW_SENDER_SENDER_ID` | — | Sender ID par défaut des SMS |
-| `GESFLOW_SENDER_DEFAULT_COUNTRY_CODE` | — | Indicatif ajouté aux numéros au format local (`242`) |
+| `GESFLOW_SENDER_DEFAULT_COUNTRY_CODE` | — | Indicatif ajouté aux numéros au format local (sans lui, 242 pour les numéros congolais) |
 | `GESFLOW_SENDER_BASE_URL` | `https://sender.gesflow.com/api/v1` | URL de l'API |
 | `GESFLOW_SENDER_TIMEOUT` | `30` | Délai maximal d'une requête, en secondes |
 | `GESFLOW_SENDER_CONNECT_TIMEOUT` | `10` | Délai maximal de connexion, en secondes |

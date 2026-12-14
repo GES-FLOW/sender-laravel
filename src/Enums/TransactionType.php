@@ -16,4 +16,22 @@ enum TransactionType: string
     case MessageRefund = 'message_refund';
     case CancellationRefund = 'cancellation_refund';
     case Adjustment = 'adjustment';
+
+    /** Abonnement mensuel au bot WhatsApp. */
+    case BotSubscription = 'bot_subscription';
+
+    /** Abonnement mensuel d'un numéro WhatsApp supplémentaire. */
+    case WhatsappNumber = 'whatsapp_number';
+
+    /** Crédit transféré du compte principal à un sous-compte (ou reçu par le sous-compte). */
+    case CreditTransfer = 'credit_transfer';
+
+    /** Crédit repris à un sous-compte par son compte principal. */
+    case CreditTransferReturn = 'credit_transfer_return';
+
+    /** Marge gagnée sur un envoi d'un sous-compte revendu avec une marge. */
+    case ResaleMargin = 'resale_margin';
+
+    /** Marge rendue : l'envoi du sous-compte a été remboursé. */
+    case ResaleMarginReversal = 'resale_margin_reversal';
 }

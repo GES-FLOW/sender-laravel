@@ -29,6 +29,19 @@ final class FakeConnector extends Connector
 
     public const DEFAULT_SENDER_ID = 'GESFLOW';
 
+    /**
+     * The account's default WhatsApp number in the fake.
+     */
+    public const WHATSAPP_NUMBER = '242066000000';
+
+    /**
+     * Mobile numbers of the Republic of the Congo, the only SMS recipients
+     * the platform accepts.
+     */
+    public const CONGOLESE_MOBILE = '/^2420[456][0-9]{7}$/';
+
+    public const NOT_CONGOLESE_MESSAGE = 'Les SMS sont uniquement autorisés vers des numéros mobiles congolais (06, 05 ou 04, ex. 242 06 600 00 00 ou 06 600 00 00).';
+
     /** @var list<RecordedRequest> */
     private array $requests = [];
 
@@ -50,11 +63,22 @@ final class FakeConnector extends Connector
     /** @var array<int, array{status: int, message: string, errors: array<string, list<string>>, endpoint: string, remaining: int|null}> */
     private array $failures = [];
 
+    /** @var array<string, array<string, mixed>> The account's WhatsApp numbers, by phone */
+    private array $whatsappNumbers = [];
+
+    /** @var array<string, array<string, mixed>> The bots, by WhatsApp number */
+    private array $bots = [];
+
+    /** @var array<string, array<string, mixed>> The bot's state with each contact, by phone */
+    private array $conversations = [];
+
     private float $balance = 100000.0;
 
     public function __construct(private ?string $defaultSenderId = null)
     {
         parent::__construct(new Factory, 'https://gesflow-sender.test/api/v1', 'fake');
+
+        $this->addWhatsappNumber(self::WHATSAPP_NUMBER, null, included: true);
     }
 
     /**
@@ -87,6 +111,51 @@ final class FakeConnector extends Connector
     }
 
     /**
+     * Adds a connected WhatsApp number to the account.
+     *
+     * @return array<string, mixed>
+     */
+    public function addWhatsappNumber(string $phone, ?string $label, bool $included = false): array
+    {
+        $phone = self::normalizePhone($phone);
+
+        return $this->whatsappNumbers[$phone] = [
+            'phone' => $phone,
+            'name' => $label ?? $phone,
+            'label' => $label,
+            'is_default' => $this->whatsappNumbers === [],
+            'status' => 'connected',
+            'is_included' => $included,
+            'is_suspended' => false,
+            'paid_until' => $included ? null : CarbonImmutable::now()->addMonth()->toIso8601String(),
+            'has_bot' => false,
+        ];
+    }
+
+    /**
+     * Adds a sub-account, paying the account's prices plus its markup.
+     *
+     * @return array<string, mixed>
+     */
+    public function addSubAccount(string $name, float $balance, ?float $markupPercent): array
+    {
+        $price = fn (float $price): string => number_format($price * (1 + ($markupPercent ?? 0) / 100), 4, '.', '');
+
+        return $this->store('sub-accounts', [
+            'name' => $name,
+            'status' => 'active',
+            'credit_balance' => number_format($balance, 4, '.', ''),
+            'currency' => 'XAF',
+            'prices' => ['sms' => $price(25), 'whatsapp' => $price(10)],
+            'markup_percent' => $markupPercent,
+            'low_balance_threshold' => null,
+            'auto_top_up_amount' => null,
+            'created_at' => CarbonImmutable::now()->toIso8601String(),
+            'closed_at' => null,
+        ]);
+    }
+
+    /**
      * Changes the status of a message, as the delivery reports do.
      *
      * @return array<string, mixed>
@@ -116,6 +185,7 @@ final class FakeConnector extends Connector
             'text' => $text,
             'media_url' => null,
             'media_mimetype' => null,
+            'media_name' => null,
             'received_at' => CarbonImmutable::now()->toJSON(),
             'read_at' => null,
         ]);
@@ -149,7 +219,7 @@ final class FakeConnector extends Connector
         $path = trim($path, '/');
         [$data, $files] = isset($options['multipart'])
             ? $this->multipartData((array) $options['multipart'])
-            : [(array) ($options['json'] ?? $options['query'] ?? []), []];
+            : [array_merge((array) ($options['query'] ?? []), (array) ($options['json'] ?? [])), []];
 
         $this->requests[] = new RecordedRequest($method, $path, $data, $idempotencyKey, $files);
 
@@ -241,20 +311,32 @@ final class FakeConnector extends Connector
     {
         /** @var array<string, Closure(int...): array<string, mixed>> $routes */
         $routes = [
-            'POST messages' => fn (): array => ['data' => $this->sendMessage($data, $data)],
-            'POST messages/bulk' => fn (): array => $this->sendBulk($data, $files['file']['contents'] ?? null),
+            'POST messages' => fn (): array => ['data' => $this->sendMessage($this->validateSend($data), $data)],
+            'POST messages/bulk' => fn (): array => $this->sendBulk($this->validateSend($data), $files['file']['contents'] ?? null),
             'GET messages' => fn (): array => $this->paginate('messages', $data),
             'GET messages/{id}' => fn (int $id): array => ['data' => $this->find('messages', $id)],
             'POST messages/{id}/cancel' => fn (int $id): array => ['data' => $this->cancelMessage($id)],
             'GET campaigns' => fn (): array => $this->paginate('campaigns', $data),
             'GET campaigns/{id}' => fn (int $id): array => ['data' => $this->campaign($id)],
             'POST campaigns/{id}/cancel' => fn (int $id): array => $this->cancelCampaign($id),
-            'POST verify/send' => fn (): array => ['data' => $this->sendOtp($data)],
+            'POST verify/send' => fn (): array => ['data' => $this->sendOtp($this->validateSend($data))],
             'POST verify/check' => fn (): array => ['data' => $this->checkOtp($data)],
             'GET account' => fn (): array => ['data' => $this->account()],
-            'GET account/transactions' => fn (): array => $this->paginate('transactions', $data),
+            'GET account/transactions' => fn (): array => $this->paginate('transactions', $data, isset($data['type']) ? fn (array $transaction): bool => $transaction['type'] === $data['type'] : null),
             'GET sender-ids' => fn (): array => ['data' => [$this->senderId()]],
             'GET whatsapp/check-number' => fn (): array => ['data' => ['phone' => (string) ($data['phone'] ?? ''), 'has_whatsapp' => true]],
+            'GET whatsapp/numbers' => fn (): array => ['data' => $this->listWhatsappNumbers()],
+            'GET whatsapp-bot' => fn (): array => ['data' => $this->bot($data)],
+            'PUT whatsapp-bot' => fn (): array => ['data' => $this->saveBot($data)],
+            'POST whatsapp-bot/test' => fn (): array => ['data' => $this->testBot($data)],
+            'GET whatsapp-bot/conversations' => fn (): array => $this->botConversations($data),
+            'POST whatsapp-bot/conversations/pause' => fn (): array => ['data' => $this->changeConversation('pause', $data)],
+            'POST whatsapp-bot/conversations/resume' => fn (): array => ['data' => $this->changeConversation('resume', $data)],
+            'POST whatsapp-bot/conversations/exclude' => fn (): array => ['data' => $this->changeConversation('exclude', $data)],
+            'POST whatsapp-bot/conversations/include' => fn (): array => ['data' => $this->changeConversation('include', $data)],
+            'GET sub-accounts' => fn (): array => $this->listSubAccounts($data),
+            'GET sub-accounts/{id}' => fn (int $id): array => ['data' => $this->find('sub-accounts', $id)],
+            'POST sub-accounts/{id}/transfers' => fn (int $id): array => ['data' => $this->transferCredit($id, $data)],
             'GET contacts' => fn (): array => $this->paginate('contacts', $data, $this->contactFilter($data)),
             'POST contacts' => fn (): array => ['data' => $this->saveContact(null, $data)],
             'GET contacts/{id}' => fn (int $id): array => ['data' => $this->find('contacts', $id)],
@@ -353,7 +435,7 @@ final class FakeConnector extends Connector
      */
     private function sendBulk(array $data, ?string $file = null): array
     {
-        $phones = $this->bulkRecipients($data, $file);
+        [$phones, $skippedRows, $skippedContacts] = $this->bulkRecipients($data, $file);
         $now = CarbonImmutable::now();
 
         $campaign = $this->store('campaigns', [
@@ -374,60 +456,143 @@ final class FakeConnector extends Connector
 
         return [
             'data' => $messages,
-            'meta' => ['count' => count($messages), 'skipped_rows' => 0, 'campaign_id' => $campaign['id']],
+            'meta' => ['count' => count($messages), 'skipped_rows' => $skippedRows] + ($skippedContacts > 0 ? ['skipped_contacts' => $skippedContacts] : []) + ['campaign_id' => $campaign['id']],
         ];
     }
 
     /**
      * Phone numbers of a CSV or TXT contact file, read like the platform
-     * does: the first cell of each row holding 8 to 15 digits. XLSX files
-     * are not read by the fake.
+     * does: the first cell of each row holding 8 to 15 digits, a Congolese
+     * mobile for SMS. XLSX files are not read by the fake.
      *
-     * @return list<string>
+     * @return array{0: list<string>, 1: int} The numbers, and the rows skipped
      */
-    private function filePhones(?string $file): array
+    private function filePhones(?string $file, bool $sms): array
     {
         if ($file === null || str_starts_with($file, "PK\x03\x04")) {
-            return [];
+            return [[], 0];
         }
 
         $phones = [];
+        $skipped = 0;
 
         foreach (preg_split('/\r\n|\r|\n/', $file) ?: [] as $line) {
+            if (trim($line) === '') {
+                continue;
+            }
+
+            $found = null;
+
             foreach (preg_split('/[;,\t]/', $line) ?: [] as $cell) {
-                $digits = (string) preg_replace('/\D+/', '', $cell);
+                $digits = self::normalizePhone($cell);
 
                 if (preg_match('/^[\d\s+().\-]+$/', trim($cell)) === 1 && strlen($digits) >= 8 && strlen($digits) <= 15) {
-                    $phones[] = $digits;
+                    $found = $digits;
 
                     break;
                 }
             }
-        }
 
-        return $phones;
-    }
-
-    /**
-     * Les numéros donnés, puis ceux des contacts des groupes et des tags
-     * demandés, sans doublon.
-     *
-     * @param  array<string, mixed>  $data
-     * @return list<string>
-     */
-    private function bulkRecipients(array $data, ?string $file = null): array
-    {
-        $groupIds = array_map('intval', (array) ($data['group_ids'] ?? []));
-        $tags = array_map('strval', (array) ($data['tags'] ?? []));
-        $phones = [...array_map('strval', (array) ($data['phones'] ?? [])), ...$this->filePhones($file)];
-
-        foreach ($this->records['contacts'] ?? [] as $contact) {
-            if (array_intersect($groupIds, array_column($contact['groups'], 'id')) !== [] || array_intersect($tags, $contact['tags']) !== []) {
-                $phones[] = (string) $contact['phone'];
+            if ($found === null || ($sms && ! self::smsAllowed($found))) {
+                $skipped++;
+            } else {
+                $phones[] = $found;
             }
         }
 
-        return array_values(array_unique($phones));
+        return [$phones, $skipped];
+    }
+
+    /**
+     * Les numéros donnés, ceux du fichier, puis ceux des contacts des
+     * groupes et des tags demandés, sans doublon. En SMS, les contacts dont
+     * le numéro n'est pas un mobile congolais sont ignorés.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array{0: list<string>, 1: int, 2: int} Les numéros, les lignes du fichier et les contacts ignorés
+     */
+    private function bulkRecipients(array $data, ?string $file = null): array
+    {
+        $sms = ($data['channel'] ?? 'sms') === 'sms';
+        $groupIds = array_map('intval', (array) ($data['group_ids'] ?? []));
+        $tags = array_map('strval', (array) ($data['tags'] ?? []));
+        [$filePhones, $skippedRows] = $this->filePhones($file, $sms);
+        $phones = [...array_map('strval', (array) ($data['phones'] ?? [])), ...$filePhones];
+        $skippedContacts = 0;
+
+        foreach ($this->records['contacts'] ?? [] as $contact) {
+            if (array_intersect($groupIds, array_column($contact['groups'], 'id')) === [] && array_intersect($tags, $contact['tags']) === []) {
+                continue;
+            }
+
+            $phone = self::normalizePhone((string) $contact['phone']);
+
+            if ($sms && ! self::smsAllowed($phone)) {
+                $skippedContacts++;
+            } else {
+                $phones[] = $phone;
+            }
+        }
+
+        return [array_values(array_unique($phones)), $skippedRows, $skippedContacts];
+    }
+
+    /**
+     * The checks of the platform on the recipients and the sending number:
+     * SMS only reach Congolese mobiles, and a chosen WhatsApp number must be
+     * one of the account's.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    private function validateSend(array $data): array
+    {
+        $errors = [];
+
+        if (($data['channel'] ?? 'sms') === 'sms') {
+            if (isset($data['phone']) && ! self::smsAllowed(self::normalizePhone((string) $data['phone']))) {
+                $errors['phone'] = [self::NOT_CONGOLESE_MESSAGE];
+            }
+
+            foreach (array_values((array) ($data['phones'] ?? [])) as $index => $phone) {
+                if (! self::smsAllowed(self::normalizePhone((string) $phone))) {
+                    $errors["phones.{$index}"] = [self::NOT_CONGOLESE_MESSAGE];
+                }
+            }
+        }
+
+        if (($data['whatsapp_number'] ?? null) !== null && ! isset($this->whatsappNumbers[self::normalizePhone((string) $data['whatsapp_number'])])) {
+            $errors['whatsapp_number'] = ["Aucun numéro WhatsApp {$data['whatsapp_number']} n’est connecté à votre compte."];
+        }
+
+        if ($errors !== []) {
+            throw $this->error(422, (string) reset($errors)[0], $errors);
+        }
+
+        return $data;
+    }
+
+    /**
+     * A Congolese mobile, or the sandbox number that always fails.
+     */
+    private static function smsAllowed(string $phone): bool
+    {
+        return $phone === self::FAILING_PHONE || preg_match(self::CONGOLESE_MOBILE, $phone) === 1;
+    }
+
+    /**
+     * Digits with the country code, as the platform stores them: "00" is
+     * dropped and a Congolese number in local format gets 242.
+     */
+    private static function normalizePhone(string $phone): string
+    {
+        $digits = (string) preg_replace('/\D+/', '', $phone);
+
+        if (str_starts_with($digits, '00')) {
+            $digits = substr($digits, 2);
+        }
+
+        return strlen($digits) === 9 && str_starts_with($digits, '0') ? '242'.$digits : $digits;
     }
 
     /**
@@ -766,6 +931,318 @@ final class FakeConnector extends Connector
     }
 
     /**
+     * @return list<array<string, mixed>>
+     */
+    private function listWhatsappNumbers(): array
+    {
+        return array_values(array_map(
+            fn (array $number): array => array_merge($number, ['has_bot' => isset($this->bots[$number['phone']])]),
+            $this->whatsappNumbers,
+        ));
+    }
+
+    /**
+     * The number whose bot is managed: "whatsapp_number", else the default.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function botNumber(array $data): string
+    {
+        $phone = $data['whatsapp_number'] ?? null;
+
+        if ($phone === null || $phone === '') {
+            return self::WHATSAPP_NUMBER;
+        }
+
+        $number = self::normalizePhone((string) $phone);
+
+        return isset($this->whatsappNumbers[$number]) ? $number : throw $this->error(404, "Aucun numéro WhatsApp {$phone} dans votre compte.");
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    private function bot(array $data): array
+    {
+        return $this->bots[$this->botNumber($data)]
+            ?? throw $this->error(404, 'Le bot WhatsApp n’est pas encore configuré : enregistrez ses réglages (PUT /api/v1/whatsapp-bot).');
+    }
+
+    /**
+     * Creates the bot of the number ("name" required) or changes the given
+     * settings. The fake's bots come with a trial subscription, so they can
+     * be switched on.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    private function saveBot(array $data): array
+    {
+        $number = $this->botNumber($data);
+        $now = CarbonImmutable::now();
+        $current = $this->bots[$number] ?? null;
+        $settings = array_intersect_key($data, array_flip([
+            'name', 'tone', 'instructions', 'knowledge', 'handoff_message', 'alert_channel', 'requests_enabled', 'request_fields',
+            'weekly_report', 'schedule_mode', 'business_hours', 'max_replies_per_hour', 'is_enabled',
+        ]));
+        $errors = [];
+
+        if ($current === null && ! filled($data['name'] ?? null)) {
+            $errors['name'] = ['Le champ nom est obligatoire.'];
+        }
+
+        foreach (['tone' => ['friendly', 'professional', 'concise'], 'alert_channel' => ['whatsapp', 'sms'], 'schedule_mode' => ['always', 'outside_hours']] as $field => $allowed) {
+            if (array_key_exists($field, $settings) && ! in_array($settings[$field], $allowed, true)) {
+                $errors[$field] = ["La valeur du champ {$field} est invalide."];
+            }
+        }
+
+        if ($errors !== []) {
+            throw $this->error(422, (string) reset($errors)[0], $errors);
+        }
+
+        if (array_key_exists('alert_phones', $data) || array_key_exists('alert_phone', $data)) {
+            $phones = array_key_exists('alert_phones', $data) ? (array) $data['alert_phones'] : array_filter([$data['alert_phone']]);
+            $settings['alert_phones'] = array_values(array_unique(array_map(fn (mixed $phone): string => self::normalizePhone((string) $phone), $phones)));
+        }
+
+        $bot = array_merge($current ?? [
+            'is_enabled' => false,
+            'is_active' => false,
+            'whatsapp_number' => $number,
+            'name' => '',
+            'tone' => 'friendly',
+            'instructions' => null,
+            'knowledge' => null,
+            'handoff_message' => null,
+            'default_handoff_message' => '',
+            'alert_phones' => [],
+            'alert_phone' => null,
+            'alert_channel' => 'whatsapp',
+            'requests_enabled' => false,
+            'request_fields' => null,
+            'weekly_report' => true,
+            'schedule_mode' => 'always',
+            'business_hours' => null,
+            'max_replies_per_hour' => null,
+            'subscription' => [
+                'is_subscribed' => true,
+                'subscribed_until' => $now->addMonth()->toIso8601String(),
+                'is_trial' => true,
+                'auto_renew' => false,
+                'monthly_price' => 3000,
+                'price_per_reply' => 2.5,
+            ],
+            'knowledge_characters' => 0,
+            'knowledge_max_characters' => 60000,
+            'documents' => [],
+            'media' => [],
+            'products' => [],
+            'actions' => [],
+            'mcp_servers' => [],
+            'stats' => ['days' => 30, 'conversations' => 0, 'replies' => 0, 'handoffs' => 0, 'spent' => 0],
+        ], $settings);
+
+        if (array_key_exists('auto_renew', $data)) {
+            $bot['subscription']['auto_renew'] = (bool) $data['auto_renew'];
+        }
+
+        $bot['is_enabled'] = (bool) $bot['is_enabled'];
+        $bot['is_active'] = $bot['is_enabled'] && $bot['subscription']['is_subscribed'];
+        $bot['default_handoff_message'] = filled($bot['handoff_message']) ? (string) $bot['handoff_message'] : 'Je transmets votre demande à un conseiller : il vous répondra dès que possible.';
+        $bot['alert_phone'] = $bot['alert_phones'][0] ?? null;
+        $bot['knowledge_characters'] = mb_strlen((string) $bot['knowledge']);
+        $bot['updated_at'] = $now->toIso8601String();
+
+        return $this->bots[$number] = $bot;
+    }
+
+    /**
+     * A canned answer of the bot: no AI is called by the fake.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    private function testBot(array $data): array
+    {
+        $bot = $this->bots[$this->botNumber($data)] ?? throw $this->error(404, 'Le bot WhatsApp de ce numéro n’est pas encore configuré.');
+        $messages = (array) ($data['messages'] ?? []);
+        $last = $data['message'] ?? data_get(end($messages) ?: [], 'content');
+
+        if (! is_string($last) || $last === '') {
+            throw $this->error(422, 'Indiquez le message du client.', ['message' => ['Indiquez le message du client.']]);
+        }
+
+        return [
+            'reply' => "Réponse simulée de {$bot['name']} à « {$last} ».",
+            'handoff' => false,
+            'handoff_reason' => null,
+            'actions' => [],
+            'file' => null,
+            'request' => null,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $query
+     * @return array<string, mixed>
+     */
+    private function botConversations(array $query): array
+    {
+        $flag = fn (string $key): ?bool => isset($query[$key]) ? filter_var($query[$key], FILTER_VALIDATE_BOOLEAN) : null;
+        $paused = $flag('paused');
+        $excluded = $flag('excluded');
+
+        $records = array_values(array_filter(
+            array_map(fn (array $conversation): array => $this->conversationState($conversation), array_reverse(array_values($this->conversations))),
+            fn (array $state): bool => ($paused === null || $state['paused'] === $paused) && ($excluded === null || $state['excluded'] === $excluded),
+        ));
+
+        return $this->paginateRecords($records, $query);
+    }
+
+    /**
+     * Pauses, resumes, excludes or includes a contact.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    private function changeConversation(string $change, array $data): array
+    {
+        if ($this->bots === []) {
+            throw $this->error(404, 'Le bot WhatsApp n’est pas encore configuré.');
+        }
+
+        $phone = (string) ($data['phone'] ?? '');
+        $hours = (int) ($data['hours'] ?? 24);
+
+        if (preg_match('/^[0-9]{8,15}$/', $phone) !== 1) {
+            throw $this->error(422, 'Le format du numéro est invalide.', ['phone' => ['Le format du numéro est invalide.']]);
+        }
+
+        if ($hours < 1 || $hours > 720) {
+            throw $this->error(422, 'La durée de la pause doit être comprise entre 1 et 720 heures.', ['hours' => ['La durée de la pause doit être comprise entre 1 et 720 heures.']]);
+        }
+
+        $now = CarbonImmutable::now();
+        $conversation = $this->conversations[$phone] ?? ['phone' => $phone, 'excluded_at' => null, 'paused_until' => null, 'pause_reason' => null];
+
+        $conversation = match ($change) {
+            'pause' => ['paused_until' => $now->addHours($hours)->toIso8601String(), 'pause_reason' => 'manual'] + $conversation,
+            'resume' => ['paused_until' => null, 'pause_reason' => null] + $conversation,
+            'exclude' => ['excluded_at' => $conversation['excluded_at'] ?? $now->toIso8601String()] + $conversation,
+            default => ['excluded_at' => null] + $conversation,
+        };
+
+        unset($this->conversations[$phone]);
+
+        return $this->conversationState($this->conversations[$phone] = $conversation);
+    }
+
+    /**
+     * @param  array<string, mixed>  $conversation
+     * @return array<string, mixed>
+     */
+    private function conversationState(array $conversation): array
+    {
+        $paused = $conversation['paused_until'] !== null && CarbonImmutable::parse((string) $conversation['paused_until'])->isFuture();
+        $contact = array_values(array_filter($this->records['contacts'] ?? [], fn (array $contact): bool => $contact['phone'] === $conversation['phone']))[0] ?? null;
+
+        return [
+            'phone' => $conversation['phone'],
+            'contact_name' => $contact['name'] ?? null,
+            'excluded' => $conversation['excluded_at'] !== null,
+            'excluded_at' => $conversation['excluded_at'],
+            'paused' => $paused,
+            'paused_until' => $paused ? $conversation['paused_until'] : null,
+            'pause_reason' => $paused ? $conversation['pause_reason'] : null,
+            'pause_reason_label' => $paused && $conversation['pause_reason'] === 'manual' ? 'Vous avez repris la main' : null,
+            'handoff_at' => null,
+            'handoff_reason' => null,
+            'last_reply_at' => null,
+        ];
+    }
+
+    /**
+     * The open sub-accounts, by name.
+     *
+     * @param  array<string, mixed>  $query
+     * @return array<string, mixed>
+     */
+    private function listSubAccounts(array $query): array
+    {
+        $open = array_values(array_filter($this->records['sub-accounts'] ?? [], fn (array $subAccount): bool => $subAccount['status'] !== 'closed'));
+
+        usort($open, fn (array $a, array $b): int => strcmp((string) $a['name'], (string) $b['name']));
+
+        return $this->paginateRecords($open, ['page' => $query['page'] ?? 1, 'per_page' => 25]);
+    }
+
+    /**
+     * Moves credit between the account and one of its sub-accounts.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    private function transferCredit(int $id, array $data): array
+    {
+        $subAccount = $this->find('sub-accounts', $id);
+        $direction = $data['direction'] ?? null;
+        $giving = $direction === 'to_sub_account';
+        $wholeBalance = ! $giving && filter_var($data['whole_balance'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $amount = $data['amount'] ?? null;
+
+        if (! in_array($direction, ['to_sub_account', 'to_main_account'], true)) {
+            throw $this->error(422, 'Le sens du transfert est invalide.', ['direction' => ['Le sens du transfert est invalide.']]);
+        }
+
+        if (! $wholeBalance && (! is_numeric($amount) || $amount < 1 || $amount > 100000000)) {
+            throw $this->error(422, 'Le montant doit être compris entre 1 et 100 000 000.', ['amount' => ['Le montant doit être compris entre 1 et 100 000 000.']]);
+        }
+
+        if ($giving && $subAccount['status'] === 'closed') {
+            throw $this->error(422, 'Ce sous-compte est fermé : il ne reçoit plus de crédit.', ['amount' => ['Ce sous-compte est fermé : il ne reçoit plus de crédit.']]);
+        }
+
+        $subBalance = (float) $subAccount['credit_balance'];
+        $available = $giving ? $this->balance : $subBalance;
+        $amount = $wholeBalance ? round($available, 4) : round((float) $amount, 2);
+
+        if ($amount <= 0) {
+            throw $this->error(422, 'Ce sous-compte n’a pas de crédit à reprendre.');
+        }
+
+        if ($amount - $available > 0.00001) {
+            $message = sprintf($giving ? 'Votre solde (%s) ne couvre pas ce transfert.' : 'Le solde du sous-compte (%s) ne couvre pas cette reprise.', number_format($available, 2, ',', ' ').' FCFA');
+
+            throw $this->error(422, $message, ['amount' => [$message]]);
+        }
+
+        $this->balance += $giving ? -$amount : $amount;
+        $subAccount['credit_balance'] = number_format($subBalance + ($giving ? $amount : -$amount), 4, '.', '');
+        $this->records['sub-accounts'][$id] = $subAccount;
+        $note = filled($data['note'] ?? null) ? ' — '.trim((string) $data['note']) : '';
+
+        $this->store('transactions', [
+            'type' => $giving ? 'credit_transfer' : 'credit_transfer_return',
+            'label' => $giving ? 'Transfert de crédit' : 'Crédit repris',
+            'amount' => number_format($giving ? -$amount : $amount, 4, '.', ''),
+            'balance_after' => number_format($this->balance, 4, '.', ''),
+            'description' => ($giving ? "Vers le sous-compte « {$subAccount['name']} »" : "Repris à « {$subAccount['name']} »").$note,
+            'reference' => ['type' => 'account', 'id' => $id],
+            'created_at' => CarbonImmutable::now()->toJSON(),
+        ]);
+
+        return [
+            'direction' => $direction,
+            'amount' => number_format($amount, 4, '.', ''),
+            'credit_balance' => number_format($this->balance, 4, '.', ''),
+            'sub_account' => $subAccount,
+        ];
+    }
+
+    /**
      * @param  array<string, mixed>  $data
      * @return Closure(array<string, mixed>): bool
      */
@@ -813,6 +1290,18 @@ final class FakeConnector extends Connector
             $records = array_values(array_filter($records, $filter));
         }
 
+        return $this->paginateRecords($records, $query);
+    }
+
+    /**
+     * Une page de ces enregistrements, déjà triés.
+     *
+     * @param  list<array<string, mixed>>  $records
+     * @param  array<string, mixed>  $query
+     * @return array<string, mixed>
+     */
+    private function paginateRecords(array $records, array $query): array
+    {
         $perPage = max(1, (int) ($query['per_page'] ?? 25));
         $page = max(1, (int) ($query['page'] ?? 1));
         $total = count($records);

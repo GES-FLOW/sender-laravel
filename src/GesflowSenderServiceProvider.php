@@ -8,6 +8,7 @@ use Gesflow\Sender\Http\Controllers\WebhookController;
 use Gesflow\Sender\Http\Middleware\VerifyWebhookSignature;
 use Gesflow\Sender\Notifications\GesflowSenderChannel;
 use Gesflow\Sender\Support\PhoneNumber;
+use Gesflow\Sender\Webhooks\BotActions;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Foundation\CachesRoutes;
 use Illuminate\Foundation\Console\AboutCommand;
@@ -42,6 +43,8 @@ class GesflowSenderServiceProvider extends ServiceProvider
         });
 
         $this->app->alias('gesflow-sender', GesflowSender::class);
+
+        $this->app->singleton(BotActions::class);
 
         Notification::resolved(function (ChannelManager $channels): void {
             $channels->extend('gesflow-sender', fn (Application $app): GesflowSenderChannel => $app->make(GesflowSenderChannel::class));
@@ -93,9 +96,10 @@ class GesflowSenderServiceProvider extends ServiceProvider
     }
 
     /**
-     * POST route receiving the webhooks (message statuses and received
-     * messages), outside the "web" group: no session, no CSRF token. The
-     * signature middleware rejects anything the platform did not sign.
+     * POST route receiving the webhooks (message statuses, received
+     * messages and bot actions), outside the "web" group: no session, no
+     * CSRF token. The signature middleware rejects anything the platform
+     * did not sign.
      */
     protected function registerWebhookRoute(): void
     {

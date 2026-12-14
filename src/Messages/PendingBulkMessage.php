@@ -34,6 +34,8 @@ class PendingBulkMessage
 
     protected ?string $senderId = null;
 
+    protected ?string $whatsappNumber = null;
+
     protected ?DateTimeInterface $scheduledAt = null;
 
     protected ?string $callbackUrl = null;
@@ -145,6 +147,21 @@ class PendingBulkMessage
         return $this;
     }
 
+    /**
+     * Numéro WhatsApp du compte qui envoie, parmi ceux de
+     * GesflowSender::whatsappNumbers() (numéro par défaut sinon).
+     */
+    public function fromNumber(string $whatsappNumber): static
+    {
+        if ($this->channel !== Channel::Whatsapp) {
+            throw new InvalidArgumentException('Le choix du numéro qui envoie est réservé à WhatsApp.');
+        }
+
+        $this->whatsappNumber = $whatsappNumber;
+
+        return $this;
+    }
+
     public function at(DateTimeInterface $scheduledAt): static
     {
         $this->scheduledAt = $scheduledAt;
@@ -213,6 +230,7 @@ class PendingBulkMessage
             'callback_url' => $this->callbackUrl,
             'media_url' => $this->mediaUrl,
             'media_type' => $this->mediaType?->value,
+            'whatsapp_number' => $this->whatsappNumber === null ? null : Cast::phone($this->whatsappNumber),
         ], fn (mixed $value): bool => $value !== null && $value !== '' && $value !== []);
 
         if ($this->channel === Channel::Sms && ($this->senderId ?? $this->defaultSenderId) !== null) {

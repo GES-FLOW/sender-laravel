@@ -1,6 +1,7 @@
 <?php
 
 use Gesflow\Sender\Facades\GesflowSender;
+use Gesflow\Sender\Webhooks\BotActions;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\URL;
 
@@ -14,13 +15,17 @@ beforeEach(function () {
 it('validates a complete configuration', function () {
     reconfigure(['sender_id' => 'GESFLOW']);
     GesflowSender::fake()->withBalance(12500);
+    GesflowSender::botAction('suivi_commande', fn (): string => 'En route')->botAction('reserver_table', fn (): string => 'Réservé');
 
     $this->artisan('gesflow-sender:check')
         ->expectsOutputToContain('Compte de test')
         ->expectsOutputToContain('12 500 FCFA')
         ->expectsOutputToContain('https://boutique.example/gesflow-sender/webhook')
+        ->expectsOutputToContain('suivi_commande, reserver_table')
         ->expectsOutputToContain('Configuration valide')
         ->assertSuccessful();
+
+    app(BotActions::class)->forget();
 });
 
 it('sends a test SMS', function () {

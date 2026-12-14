@@ -7,6 +7,7 @@ use Gesflow\Sender\Data\CreditTransaction;
 use Gesflow\Sender\Data\Message;
 use Gesflow\Sender\Data\Page;
 use Gesflow\Sender\Data\SenderId;
+use Gesflow\Sender\Data\WhatsappNumber;
 use Gesflow\Sender\Enums\Channel;
 use Gesflow\Sender\Enums\TransactionType;
 use Gesflow\Sender\Http\Connector;
@@ -20,9 +21,13 @@ use Gesflow\Sender\Resources\InboundMessages;
 use Gesflow\Sender\Resources\Messages;
 use Gesflow\Sender\Resources\Otp;
 use Gesflow\Sender\Resources\Payments;
+use Gesflow\Sender\Resources\SubAccounts;
 use Gesflow\Sender\Resources\Templates;
+use Gesflow\Sender\Resources\WhatsappBots;
 use Gesflow\Sender\Support\Cast;
 use Gesflow\Sender\Support\SmsCounter;
+use Gesflow\Sender\Webhooks\BotActions;
+use Illuminate\Container\Container;
 use Illuminate\Support\LazyCollection;
 use SensitiveParameter;
 
@@ -221,6 +226,56 @@ class GesflowSender
     public function hasWhatsapp(string $phone): bool
     {
         return (bool) data_get($this->connector->get('whatsapp/check-number', ['phone' => Cast::phone($phone)]), 'data.has_whatsapp', false);
+    }
+
+    /**
+     * Les numéros WhatsApp du compte, le numéro par défaut en premier.
+     * Envoyez depuis l'un d'eux avec fromNumber().
+     *
+     * @return list<WhatsappNumber>
+     */
+    public function whatsappNumbers(): array
+    {
+        return array_values(array_map(WhatsappNumber::fromArray(...), (array) ($this->connector->get('whatsapp/numbers')['data'] ?? [])));
+    }
+
+    /**
+     * Le bot WhatsApp d'un numéro du compte (chaque numéro a son propre
+     * bot), et l'état du bot avec vos contacts.
+     *
+     * @param  string|null  $whatsappNumber  Numéro du compte (null : le numéro par défaut)
+     */
+    public function whatsappBot(?string $whatsappNumber = null): WhatsappBots
+    {
+        return new WhatsappBots($this->connector, $whatsappNumber);
+    }
+
+    /**
+     * Déclare ce que répond votre application quand le bot WhatsApp appelle
+     * une action (webhook « bot.action » reçu par la route du paquet). Le
+     * gestionnaire reçoit un BotActionCall ; ce qu'il retourne (tableau,
+     * texte…) est lu par le bot pour répondre au client.
+     *
+     *     GesflowSender::botAction('suivi_commande', fn (BotActionCall $call) => [
+     *         'statut' => Commande::firstWhere('numero', $call->argument('numero_commande'))?->statut ?? 'introuvable',
+     *     ]);
+     *
+     * @param  string  $name  Nom de l'action, tel que déclaré sur la page du bot
+     * @param  callable|class-string  $handler  Fonction, ou classe invocable résolue par le conteneur
+     */
+    public function botAction(string $name, callable|string $handler): static
+    {
+        Container::getInstance()->make(BotActions::class)->register($name, $handler);
+
+        return $this;
+    }
+
+    /**
+     * Les sous-comptes du compte et leur crédit (clé du compte principal).
+     */
+    public function subAccounts(): SubAccounts
+    {
+        return new SubAccounts($this->connector);
     }
 
     public function connector(): Connector

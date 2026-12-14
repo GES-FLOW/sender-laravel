@@ -65,12 +65,15 @@ it('reads the numbers of a CSV file in the fake', function () {
     $fake = GesflowSender::fake();
 
     $batch = GesflowSender::bulkSms('Promo !')
-        ->toNumbersFromFile(contactsFile("nom,telephone\nAwa,+242 06 600 00 01\nBob,242066000002\nsans numéro\n"))
+        ->toNumbersFromFile(contactsFile("nom,telephone\nAwa,+242 06 600 00 01\nBob,242066000002\nCy,06 600 00 03\nsans numéro\nDan,+33 6 12 34 56 78\n"))
         ->send();
 
-    expect($batch)->toHaveCount(2);
+    expect($batch)->toHaveCount(3)
+        ->and($batch->skippedRows)->toBe(3);
 
     $fake->assertSentTo('242066000001');
+    $fake->assertSentTo('242066000003');
+    $fake->assertNotSentTo('33612345678');
     $fake->assertBulkSent(fn (array $payload): bool => $payload['text'] === 'Promo !');
     expect($fake->requests()[0]->files['file']['filename'])->toEndWith('contacts.csv');
 });

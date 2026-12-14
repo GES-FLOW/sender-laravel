@@ -20,6 +20,8 @@ class GesflowMessage
 
     protected ?string $senderId = null;
 
+    protected ?string $whatsappNumber = null;
+
     protected ?DateTimeInterface $scheduledAt = null;
 
     protected ?string $callbackUrl = null;
@@ -82,6 +84,19 @@ class GesflowMessage
     public function from(string $senderId): static
     {
         $this->senderId = $senderId;
+
+        return $this;
+    }
+
+    /**
+     * Numéro WhatsApp du compte qui envoie le message, parmi ceux de
+     * GesflowSender::whatsappNumbers(). Sans lui, le numéro par défaut du
+     * compte envoie.
+     */
+    public function fromNumber(string $whatsappNumber): static
+    {
+        $this->assertChannel(Channel::Whatsapp, 'le choix du numéro qui envoie');
+        $this->whatsappNumber = $whatsappNumber;
 
         return $this;
     }
@@ -240,6 +255,10 @@ class GesflowMessage
 
         if ($this->channel === Channel::Sms && ($this->senderId ?? $defaultSenderId) !== null) {
             $payload['sender_id'] = $this->senderId ?? $defaultSenderId;
+        }
+
+        if ($this->whatsappNumber !== null) {
+            $payload['whatsapp_number'] = Cast::phone($this->whatsappNumber);
         }
 
         if ($this->scheduledAt !== null) {

@@ -2,6 +2,8 @@
 
 use Gesflow\Sender\Facades\GesflowSender;
 use Gesflow\Sender\Tests\TestCase;
+use Gesflow\Sender\Webhooks\WebhookSignature;
+use Illuminate\Testing\TestResponse;
 
 uses(TestCase::class)->in('Feature', 'Unit');
 
@@ -79,4 +81,17 @@ function pageOf(array $items, int $currentPage = 1, int $lastPage = 1, int $tota
             'total' => $total > 0 ? $total : count($items),
         ],
     ];
+}
+
+/**
+ * POST a webhook signed like the platform does.
+ *
+ * @param  array<string, mixed>  $payload
+ * @param  array<string, string>  $headers
+ */
+function postWebhook(array $payload, string $event = 'message.status', array $headers = [], string $secret = TestCase::WEBHOOK_SECRET, string $deliveryId = 'a1b2c3d4-0000-4000-8000-000000000001'): TestResponse
+{
+    $signed = WebhookSignature::headers((string) json_encode($payload), $event, $secret, $deliveryId);
+
+    return test()->postJson('/gesflow-sender/webhook', $payload, array_merge($signed, $headers));
 }

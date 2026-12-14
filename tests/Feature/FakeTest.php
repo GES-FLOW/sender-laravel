@@ -1,8 +1,10 @@
 <?php
 
 use Gesflow\Sender\Data\Message;
+use Gesflow\Sender\Enums\Channel;
 use Gesflow\Sender\Enums\MessageStatus;
 use Gesflow\Sender\Enums\OtpStatus;
+use Gesflow\Sender\Enums\TransactionType;
 use Gesflow\Sender\Events\MessageReceived;
 use Gesflow\Sender\Events\MessageStatusUpdated;
 use Gesflow\Sender\Events\WebhookReceived;
@@ -217,4 +219,116 @@ it('simulates delivery reports and replies with their events', function () {
         && $event->deliveryId !== null);
     Event::assertDispatched(MessageReceived::class, fn (MessageReceived $event): bool => $event->message->text === 'Merci !');
     Event::assertDispatchedTimes(WebhookReceived::class, 2);
+});
+
+it('only sends SMS to Congolese mobiles, like the platform', function () {
+    $fake = GesflowSender::fake();
+    $group = GesflowSender::contactGroups()->create('Clients');
+    GesflowSender::contacts()->create('Awa', '242066000001', groupIds: [$group->id]);
+    GesflowSender::contacts()->create('Jean', '33612345678', groupIds: [$group->id]);
+
+    expect(fn () => GesflowSender::sms('+33 6 12 34 56 78', 'Bonjour')->send())
+        ->toThrow(fn (ValidationException $e) => expect($e->errors())->toHaveKey('phone'))
+        ->and(fn () => GesflowSender::otp()->send('+33 6 12 34 56 78'))->toThrow(ValidationException::class)
+        ->and(fn () => GesflowSender::bulkSms('Promo')->to(['242066000009', '33612345678'])->send())
+        ->toThrow(fn (ValidationException $e) => expect($e->errors())->toHaveKey('phones.1'));
+
+    $batch = GesflowSender::bulkSms('Promo')->toGroups([$group->id])->send();
+    GesflowSender::whatsapp('+33 6 12 34 56 78', 'Bonjour')->send();
+    GesflowSender::sms('06 612 34 56', 'Format local')->send();
+
+    expect($batch)->toHaveCount(1)
+        ->and($batch->skippedContacts)->toBe(1);
+
+    $fake->assertSentTo('33612345678', fn (Message $message): bool => $message->channel === Channel::Whatsapp);
+    $fake->assertSentTo('242066123456', fn (Message $message): bool => $message->text === 'Format local');
+});
+
+it('simulates the WhatsApp numbers of the account', function () {
+    $fake = GesflowSender::fake();
+    $extra = $fake->addWhatsappNumber('05 500 00 00', 'Boutique');
+
+    $numbers = GesflowSender::whatsappNumbers();
+    GesflowSender::whatsapp('242066123456', 'Bonjour')->fromNumber('242055000000')->send();
+
+    expect($numbers)->toHaveCount(2)
+        ->and($numbers[0]->phone)->toBe('242066000000')
+        ->and($numbers[0]->isDefault)->toBeTrue()
+        ->and($numbers[1]->name)->toBe('Boutique')
+        ->and($extra->canSend())->toBeTrue()
+        ->and(fn () => GesflowSender::whatsapp('242066123456', 'Bonjour')->fromNumber('242044000000')->send())
+        ->toThrow(ValidationException::class, 'Aucun numéro WhatsApp 242044000000 n’est connecté à votre compte.');
+
+    $fake->assertSent(fn (Message $message, array $payload): bool => $payload['whatsapp_number'] === '242055000000');
+});
+
+it('simulates the bot of each number', function () {
+    $fake = GesflowSender::fake();
+    $fake->addWhatsappNumber('242055000000');
+
+    expect(fn () => GesflowSender::whatsappBot()->get())->toThrow(NotFoundException::class)
+        ->and(fn () => GesflowSender::whatsappBot()->update(['tone' => 'concise']))->toThrow(ValidationException::class)
+        ->and(fn () => GesflowSender::whatsappBot('242044000000')->get())->toThrow(NotFoundException::class);
+
+    $created = GesflowSender::whatsappBot()->update(['name' => 'Awa', 'knowledge' => 'Livraison : 1 000 FCFA.', 'alert_phones' => ['06 612 34 56']]);
+    $enabled = GesflowSender::whatsappBot()->enable();
+    GesflowSender::whatsappBot('242055000000')->update(['name' => 'Bob']);
+
+    expect($created)
+        ->name->toBe('Awa')
+        ->isEnabled->toBeFalse()
+        ->isTrial->toBeTrue()
+        ->alertPhones->toBe(['242066123456'])
+        ->and($enabled->isActive)->toBeTrue()
+        ->and($enabled->knowledge)->toBe('Livraison : 1 000 FCFA.')
+        ->and(GesflowSender::whatsappBot('242055000000')->get()->name)->toBe('Bob')
+        ->and(GesflowSender::whatsappNumbers()[1]->hasBot)->toBeTrue()
+        ->and(GesflowSender::whatsappBot()->test('Vous livrez ?')->reply)->toBe('Réponse simulée de Awa à « Vous livrez ? ».');
+});
+
+it('simulates the bot conversations', function () {
+    $fake = GesflowSender::fake();
+
+    expect(fn () => GesflowSender::whatsappBot()->pause('242066123456'))->toThrow(NotFoundException::class);
+
+    GesflowSender::whatsappBot()->update(['name' => 'Awa']);
+    GesflowSender::contacts()->create('Awa Mabiala', '242066123456');
+
+    $paused = GesflowSender::whatsappBot()->pause('242066123456', hours: 2);
+    GesflowSender::whatsappBot()->exclude('242055123456');
+
+    expect($paused)
+        ->paused->toBeTrue()
+        ->contactName->toBe('Awa Mabiala')
+        ->pauseReason->toBe('manual')
+        ->and($paused->pausedUntil?->greaterThan(Carbon::now()->addHour()))->toBeTrue()
+        ->and(GesflowSender::whatsappBot()->conversations(paused: true)->items)->toHaveCount(1)
+        ->and(GesflowSender::whatsappBot()->conversations(excluded: true)->items[0]->phone)->toBe('242055123456')
+        ->and(GesflowSender::whatsappBot()->resume('242066123456')->isActive())->toBeTrue()
+        ->and(GesflowSender::whatsappBot()->include('242055123456')->excluded)->toBeFalse()
+        ->and(GesflowSender::whatsappBot()->conversationsCursor()->count())->toBe(2)
+        ->and(fn () => GesflowSender::whatsappBot()->pause('242066123456', hours: 1000))->toThrow(ValidationException::class);
+});
+
+it('simulates the sub-accounts and their credit', function () {
+    $fake = GesflowSender::fake()->withBalance(10000);
+    $shop = $fake->addSubAccount('Boutique Mbemba', balance: 500, markupPercent: 20);
+    $fake->addSubAccount('Agence Akiba');
+
+    $given = GesflowSender::subAccounts()->transfer($shop->id, 2000, 'Facture 2026-014');
+    $takenBack = GesflowSender::subAccounts()->takeBack($shop->id);
+
+    expect($shop->smsPrice)->toBe(30.0)
+        ->and(GesflowSender::subAccounts()->list()->items[0]->name)->toBe('Agence Akiba')
+        ->and($given->balance)->toBe(8000.0)
+        ->and($given->subAccount->balance)->toBe(2500.0)
+        ->and($takenBack->amount)->toBe(2500.0)
+        ->and($takenBack->subAccount->balance)->toBe(0.0)
+        ->and(GesflowSender::balance())->toBe(10500.0)
+        ->and(GesflowSender::transactions(TransactionType::CreditTransfer)->items[0]->amount)->toBe(-2000.0)
+        ->and(fn () => GesflowSender::subAccounts()->transfer($shop->id, 50000))
+        ->toThrow(ValidationException::class, 'Votre solde (10 500,00 FCFA) ne couvre pas ce transfert.')
+        ->and(fn () => GesflowSender::subAccounts()->takeBack($shop->id))
+        ->toThrow(RequestRejectedException::class, 'Ce sous-compte n’a pas de crédit à reprendre.')
+        ->and(fn () => GesflowSender::subAccounts()->find(999))->toThrow(NotFoundException::class);
 });

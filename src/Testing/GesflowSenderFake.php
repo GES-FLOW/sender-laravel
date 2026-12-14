@@ -4,6 +4,8 @@ namespace Gesflow\Sender\Testing;
 
 use Gesflow\Sender\Data\InboundMessage;
 use Gesflow\Sender\Data\Message;
+use Gesflow\Sender\Data\SubAccount;
+use Gesflow\Sender\Data\WhatsappNumber;
 use Gesflow\Sender\Enums\Channel;
 use Gesflow\Sender\Enums\MessageStatus;
 use Gesflow\Sender\Events\MessageReceived;
@@ -71,6 +73,26 @@ class GesflowSenderFake extends GesflowSender
         $this->api->setBalance($balance);
 
         return $this;
+    }
+
+    /**
+     * Ajoute un numéro WhatsApp connecté au compte simulé, en plus de son
+     * numéro par défaut (242066000000) : utilisable avec fromNumber() et
+     * whatsappBot().
+     */
+    public function addWhatsappNumber(string $phone, ?string $label = null): WhatsappNumber
+    {
+        return WhatsappNumber::fromArray($this->api->addWhatsappNumber($phone, $label));
+    }
+
+    /**
+     * Ajoute un sous-compte au compte simulé, pour tester subAccounts() :
+     * ses prix sont ceux du compte (25 FCFA le SMS, 10 FCFA le message
+     * WhatsApp) majorés de sa marge.
+     */
+    public function addSubAccount(string $name, float $balance = 0, ?float $markupPercent = null): SubAccount
+    {
+        return SubAccount::fromArray($this->api->addSubAccount($name, $balance, $markupPercent));
     }
 
     /**

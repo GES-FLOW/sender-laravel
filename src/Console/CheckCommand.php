@@ -6,6 +6,7 @@ use Gesflow\Sender\Exceptions\AuthenticationException;
 use Gesflow\Sender\Exceptions\GesflowSenderException;
 use Gesflow\Sender\GesflowSender;
 use Gesflow\Sender\Http\Connector;
+use Gesflow\Sender\Webhooks\BotActions;
 use Gesflow\Sender\Webhooks\WebhookSignature;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Config\Repository;
@@ -135,6 +136,12 @@ class CheckCommand extends Command
 
         if ($secrets === []) {
             $this->problem('Ajoutez GESFLOW_SENDER_WEBHOOK_SECRET (Compte → Entreprise) : sans lui, tous les webhooks sont refusés.');
+        }
+
+        $botActions = $this->laravel->make(BotActions::class)->names();
+
+        if ($botActions !== []) {
+            $this->components->twoColumnDetail('Actions du bot WhatsApp', implode(', ', $botActions));
         }
 
         if ($this->isPrivateHost($host)) {

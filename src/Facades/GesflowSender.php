@@ -8,6 +8,8 @@ use Gesflow\Sender\Data\InboundMessage;
 use Gesflow\Sender\Data\Message;
 use Gesflow\Sender\Data\Page;
 use Gesflow\Sender\Data\SenderId;
+use Gesflow\Sender\Data\SubAccount;
+use Gesflow\Sender\Data\WhatsappNumber;
 use Gesflow\Sender\Enums\Channel;
 use Gesflow\Sender\Enums\MessageStatus;
 use Gesflow\Sender\Enums\TransactionType;
@@ -21,7 +23,9 @@ use Gesflow\Sender\Resources\InboundMessages;
 use Gesflow\Sender\Resources\Messages;
 use Gesflow\Sender\Resources\Otp;
 use Gesflow\Sender\Resources\Payments;
+use Gesflow\Sender\Resources\SubAccounts;
 use Gesflow\Sender\Resources\Templates;
+use Gesflow\Sender\Resources\WhatsappBots;
 use Gesflow\Sender\Testing\GesflowSenderFake;
 use Gesflow\Sender\Testing\RecordedRequest;
 use Illuminate\Support\Collection;
@@ -50,6 +54,10 @@ use Illuminate\Support\LazyCollection;
  * @method static LazyCollection<int, CreditTransaction> transactionsCursor(TransactionType|string|null $type = null)
  * @method static list<SenderId> senderIds()
  * @method static bool hasWhatsapp(string $phone)
+ * @method static list<WhatsappNumber> whatsappNumbers()
+ * @method static WhatsappBots whatsappBot(?string $whatsappNumber = null)
+ * @method static \Gesflow\Sender\GesflowSender botAction(string $name, callable|string $handler)
+ * @method static SubAccounts subAccounts()
  * @method static Collection<int, Message> sent(?callable $callback = null)
  * @method static void assertSent(?callable $callback = null)
  * @method static void assertNotSent(?callable $callback = null)
@@ -65,6 +73,8 @@ use Illuminate\Support\LazyCollection;
  * @method static GesflowSenderFake withBalance(float $balance)
  * @method static Message updateStatus(Message|int $message, MessageStatus|string $status, ?string $failureReason = null)
  * @method static InboundMessage receive(string $phone, string $text, Channel|string $channel = Channel::Sms)
+ * @method static WhatsappNumber addWhatsappNumber(string $phone, ?string $label = null)
+ * @method static SubAccount addSubAccount(string $name, float $balance = 0, ?float $markupPercent = null)
  *
  * @see \Gesflow\Sender\GesflowSender
  * @see GesflowSenderFake

@@ -11,20 +11,6 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
-use Illuminate\Testing\TestResponse;
-
-/**
- * POST a webhook signed like the platform does.
- *
- * @param  array<string, mixed>  $payload
- * @param  array<string, string>  $headers
- */
-function postWebhook(array $payload, string $event = 'message.status', array $headers = [], string $secret = TestCase::WEBHOOK_SECRET): TestResponse
-{
-    $signed = WebhookSignature::headers((string) json_encode($payload), $event, $secret, 'a1b2c3d4-0000-4000-8000-000000000001');
-
-    return test()->postJson('/gesflow-sender/webhook', $payload, array_merge($signed, $headers));
-}
 
 it('dispatches the status updates', function () {
     Event::fake([MessageStatusUpdated::class, WebhookReceived::class]);

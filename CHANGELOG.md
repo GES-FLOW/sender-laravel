@@ -2,6 +2,23 @@
 
 Toutes les évolutions notables de `gesflow/sender-laravel` sont consignées ici.
 
+## 1.2.0 — 2026-12-14
+
+### Ajouté
+
+- Plusieurs numéros WhatsApp : `GesflowSender::whatsappNumbers()` (`WhatsappNumber`, enum `WhatsappNumberStatus`) et `fromNumber()` pour choisir le numéro qui envoie un message, un envoi en masse ou une notification.
+- Bot WhatsApp : `GesflowSender::whatsappBot()` pour lire et modifier ses réglages (`get()`, `update()`, `enable()`, `disable()`), le tester sans rien envoyer (`test()`), lister ses conversations (`conversations()`, `conversationsCursor()`), mettre en pause, rendre la main, exclure ou réactiver un contact (`pause()`, `resume()`, `exclude()`, `include()`).
+- Actions du bot : `GesflowSender::botAction()` déclare ce que répond votre application quand le bot l'appelle (webhook `bot.action`, reçu par la route du paquet) ; le gestionnaire reçoit un `BotActionCall` (arguments, client, `isSimulation()`). `php artisan gesflow-sender:check` liste les actions déclarées.
+- Sous-comptes : `GesflowSender::subAccounts()` pour les lister (`list()`, `cursor()`, `find()`), leur donner du crédit (`transfer()`) ou en reprendre (`takeBack()`) ; enums `SubAccountStatus` et `TransferDirection`.
+- Nouveaux types de mouvements du solde dans `TransactionType` : `BotSubscription`, `WhatsappNumber`, `CreditTransfer`, `CreditTransferReturn`, `ResaleMargin`, `ResaleMarginReversal`.
+- `InboundMessage::$mediaName` (nom du document envoyé par le contact) et `MessageBatch::$skippedContacts` (contacts ignorés en SMS).
+- Faux client : numéros WhatsApp (`addWhatsappNumber()`), bot et conversations simulés, sous-comptes (`addSubAccount()`) et transferts, filtre `type` de l'historique du solde.
+
+### Modifié
+
+- Un numéro congolais au format local (`06 612 34 56`) reçoit l'indicatif 242 sans configuration, comme sur la plateforme. `GESFLOW_SENDER_DEFAULT_COUNTRY_CODE` reste prioritaire.
+- Le faux client refuse, comme la plateforme, les SMS vers un numéro qui n'est pas un mobile congolais (`ValidationException`) ; en masse, les contacts et lignes de fichier concernés sont ignorés et comptés.
+
 ## 1.1.0 — 2026-11-10
 
 ### Ajouté

@@ -85,18 +85,17 @@ class Connector
      */
     public function get(string $path, array $query = []): array
     {
-        $query = array_filter($query, fn (mixed $value): bool => $value !== null);
-
-        return $this->send('GET', $path, $query === [] ? [] : ['query' => $query]);
+        return $this->send('GET', $path, self::withQuery([], $query));
     }
 
     /**
      * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>  $query  URL parameters (null values are left out)
      * @return array<string, mixed>
      */
-    public function post(string $path, array $data = [], ?string $idempotencyKey = null): array
+    public function post(string $path, array $data = [], ?string $idempotencyKey = null, array $query = []): array
     {
-        return $this->send('POST', $path, $data === [] ? [] : ['json' => $data], $idempotencyKey ?? (string) Str::uuid());
+        return $this->send('POST', $path, self::withQuery($data === [] ? [] : ['json' => $data], $query), $idempotencyKey ?? (string) Str::uuid());
     }
 
     /**
@@ -119,11 +118,12 @@ class Connector
 
     /**
      * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>  $query  URL parameters (null values are left out)
      * @return array<string, mixed>
      */
-    public function put(string $path, array $data = []): array
+    public function put(string $path, array $data = [], array $query = []): array
     {
-        return $this->send('PUT', $path, ['json' => $data]);
+        return $this->send('PUT', $path, self::withQuery(['json' => $data], $query));
     }
 
     /**
@@ -225,6 +225,20 @@ class Connector
         }
 
         return $this->retryDelay;
+    }
+
+    /**
+     * The request options with the URL parameters that are not null.
+     *
+     * @param  array<string, mixed>  $options
+     * @param  array<string, mixed>  $query
+     * @return array<string, mixed>
+     */
+    protected static function withQuery(array $options, array $query): array
+    {
+        $query = array_filter($query, fn (mixed $value): bool => $value !== null);
+
+        return $query === [] ? $options : $options + ['query' => $query];
     }
 
     /**

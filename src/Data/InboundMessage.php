@@ -19,6 +19,7 @@ final class InboundMessage implements Arrayable, JsonSerializable
 
     /**
      * @param  array<string, mixed>  $attributes
+     * @param  string|null  $mediaName  Nom du document, tel que le contact l'a envoyé (WhatsApp)
      */
     public function __construct(
         public readonly int $id,
@@ -31,6 +32,7 @@ final class InboundMessage implements Arrayable, JsonSerializable
         public readonly ?CarbonImmutable $receivedAt,
         public readonly ?CarbonImmutable $readAt,
         public readonly array $attributes,
+        public readonly ?string $mediaName = null,
     ) {}
 
     /**
@@ -49,6 +51,7 @@ final class InboundMessage implements Arrayable, JsonSerializable
             receivedAt: Cast::date($data['received_at'] ?? null),
             readAt: Cast::date($data['read_at'] ?? null),
             attributes: $data,
+            mediaName: Cast::nullableString($data['media_name'] ?? null),
         );
     }
 }
